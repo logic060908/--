@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>3D Biot-Savart: Ultra-Gentle Field</title>
+    <style>
+        body { margin: 0; background: #000001; color: #00e6ff; font-family: 'Consolas', monospace; overflow: hidden; }
+        canvas { display: block; cursor: grab; }
+        
+        .hud { position: absolute; top: 20px; left: 20px; pointer-events: none; border-left: 2px solid #00e6ff; padding-left: 12px; }
+        h1 { font-size: 0.85rem; margin: 0; letter-spacing: 2px; text-transform: uppercase; color: #fff; }
+        
+        .controls { 
+            position: absolute; bottom: 25px; left: 50%; transform: translateX(-50%); 
+            background: rgba(5, 5, 10, 0.9); border: 1px solid #222; 
+            padding: 8px 20px; border-radius: 30px; 
+            pointer-events: auto; display: flex; align-items: center; gap: 15px; 
+        }
+        
+        button { 
+            background: transparent; border: 1px solid #333; color: #444; 
+            padding: 5px 12px; cursor: pointer; border-radius: 12px; font-size: 0.7rem; 
+            transition: 0.2s;
+        }
+        button.active { border-color: #00e6ff; color: #fff; background: rgba(0,230,255,0.05); }
+        
+        input[type=range] { width: 70px; accent-color: #00e6ff; pointer-events: none; opacity: 0.3; }
+    </style>
+</head>
+<body>
+
+<div class="hud">
+    <h1>SILENT B-FIELD</h1>
+    <div style="color: #ffcc00; font-size: 0.6rem; margin-top:3px;">● 静态观测模式 | 恒定 8.0 A</div>
+</div>
+
+<div class="controls">
+    <button id="btn-wire" class="active" onclick="setShape('wire')">直线</button>
+    <button id="btn-loop" onclick="setShape('loop')">圆环</button>
+    <button id="btn-sol" onclick="setShape('sol')">螺线管</button>
+    <input type="range" min="1" max="50" value="8">
+</div>
+
+<canvas id="cvs"></canvas>
+
+<script>
+    const canvas = document.getElementById('cvs');
+    const ctx = canvas.getContext('2d');
+    let w, h, rx = 0.5, ry = 0.6, zoom = 1.8;
+    let shape = 'wire', isDragging = false, lastMouse = { x: 0, y: 0 };
+    
+    const MAX_PARTICLES = 250; 
+    let particles = [];
+    const WIRE_COLOR = '#ff1744'; 
+
+    function project(x, y, z) {
+        let x1 = x * Math.cos(ry) - z * Math.sin(ry);
+        let z1 = x * Math.sin(ry) + z * Math.cos(ry);
+        let y2 = y * Math.cos(rx) - z1 * Math.sin(rx);
+        let z2 = y * Math.sin(rx) + z1 * Math.cos(rx);
+        let scale = (1000 / (1000 + z2)) * zoom;
+        return { x: x1 * scale + w / 2, y: y2 * scale + h / 2, z: z2, s: scale };
+    }
+
+    // 电流强度降至 8.0，接近感知下限
+    function getB(x, y, z) {
+        let B = { x: 0, y: 0, z: 0 };
+        const I = 8.0; 
+        const steps = 30; 
+        
+        if (shape === 'wire') {
+            for (let i = 0; i < steps; i++) {
+                let ly = (i/steps - 0.5) * 240;
+                accumulate(B, x, y-ly, z, {x:0, y:240/steps, z:0}, I);
+            }
+        } else if (shape === 'loop') {
+            const R = 50;
+            for (let i = 0; i < steps; i++) {
+                let a = (i/steps) * 6.283; 
+                let lx = Math.cos(a)*R, lz = Math.sin(a)*R;
+                accumulate(B, x-lx, y, z-lz, {x:-Math.sin(a)*6, y:0, z:Math.cos(a)*6}, I);
+            }
+        } else if (shape === 'sol') {
+            const R = 30;
+            for (let i = 0; i < 80; i++) {
+                let a = (i/12)*6.283, ly = (i-40)*1.2; 
+                accumulate(B, x-Math.cos(a)*R, y-ly, z-Math.sin(a)*R, {x:-Math.sin(a)*5, y:1.2, z:Math.cos(a)*5}, I);
+            }
+        }
+        return B;
+    }
+
+    function accumulate(B, rx, ry, rz, dl, I) {
+        let r3 = Math.pow(rx*rx + ry*ry + rz*rz + 200, 1.5);
+        B.x += I * (dl.y * rz - dl.z * ry) / r3;
+        B.y += I * (dl.z * rx - dl.x * rz) / r3;
+        B.z += I * (dl.x * ry - dl.y * rx) / r3;
+    }
+
+    class Particle {
+        constructor() { this.init(); }
+        init() {
+            this.x = (Math.random()-0.5)*180;
+            this.y = (Math.random()-0.5)*180;
+            this.z = (Math.random()-0.5)*180;
+            this.life = Math.random() * 150 + 50; // 极长的寿命
+            this.path = []; 
+        }
+        update() {
+            let B = getB(this.x, this.y, this.z);
+            let mag = Math.sqrt(B.x*B.x + B.y*B.y + B.z*B.z);
+            if (mag < 0.0005) { this.init(); return; }
+
+            this.path.push({x:this.x, y:this.y, z:this.z});
+            if(this.path.length > 15) this.path.shift();
+
+            // 极低的基础流速，模拟星尘漂浮感
+            const baseVelocity = 20.0; 
+            this.x += (B.x / mag) * baseVelocity * mag;
+            this.y += (B.y / mag) * baseVelocity * mag;
+            this.z += (B.z / mag) * baseVelocity * mag;
+
+            this.life--;
+            if(this.life <= 0) this.init();
+        }
+    }
+
+    function initSystem() {
+        particles = Array.from({length: MAX_PARTICLES}, () => new Particle());
+    }
+
+    function drawWire(points) {
+        ctx.strokeStyle = WIRE_COLOR;
+        ctx.lineWidth = 2.5;
+        ctx.lineCap = 'round';
+        ctx.shadowColor = WIRE_COLOR;
+        ctx.shadowBlur = 6;
+        ctx.beginPath();
+        points.forEach((p, i) => {
+            let pr = project(p.x, p.y, p.z);
+            if(i===0) ctx.moveTo(pr.x, pr.y); else ctx.lineTo(pr.x, pr.y);
+        });
+        ctx.stroke();
+        ctx.shadowBlur = 0;
+    }
+
+    function render() {
+        // 残影更重，增强慢速流动的连贯性
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.15)'; 
+        ctx.fillRect(0, 0, w, h);
+
+        if (shape === 'wire') {
+            drawWire([{x:0,y:-120,z:0}, {x:0,y:120,z:0}]);
+        } else if (shape === 'loop') {
+            let pts = []; for(let i=0;i<=60;i++){ let a=(i/60)*6.283; pts.push({x:Math.cos(a)*50, y:0, z:Math.sin(a)*50}); }
+            drawWire(pts);
+        } else if (shape === 'sol') {
+            let pts = []; for(let i=0;i<=100;i++){ let a=(i/12)*6.283; pts.push({x:Math.cos(a)*30, y:(i-50)*1.2, z:Math.sin(a)*30}); }
+            drawWire(pts);
+        }
+
+        ctx.globalCompositeOperation = 'lighter';
+        particles.forEach(p => {
+            p.update();
+            if(p.path.length < 2) return;
+            ctx.beginPath();
+            let start = project(p.path[0].x, p.path[0].y, p.path[0].z);
+            ctx.moveTo(start.x, start.y);
+            for(let i=1; i<p.path.length; i++) {
+                let pos = project(p.path[i].x, p.path[i].y, p.path[i].z);
+                ctx.lineTo(pos.x, pos.y);
+            }
+            let last = project(p.x, p.y, p.z);
+            if (!last || last.z < -400) return;
+            const alpha = Math.min(0.8, p.life/40) * last.s;
+            ctx.strokeStyle = `rgba(0, 230, 255, ${alpha * 0.5})`;
+            ctx.lineWidth = 0.8 * last.s;
+            ctx.stroke();
+        });
+        ctx.globalCompositeOperation = 'source-over';
+        requestAnimationFrame(render);
+    }
+
+    function setShape(s) { shape = s; document.querySelectorAll('button').forEach(b => b.classList.remove('active')); document.getElementById('btn-'+s).classList.add('active'); initSystem(); }
+    window.addEventListener('resize', () => { w = canvas.width = window.innerWidth; h = canvas.height = window.innerHeight; initSystem(); });
+    canvas.addEventListener('mousedown', e => { isDragging = true; lastMouse = { x: e.clientX, y: e.clientY }; });
+    window.addEventListener('mouseup', () => isDragging = false);
+    window.addEventListener('mousemove', e => { if (!isDragging) return; ry += (e.clientX - lastMouse.x) * 0.006; rx -= (e.clientY - lastMouse.y) * 0.006; lastMouse = { x: e.clientX, y: e.clientY }; });
+    window.dispatchEvent(new Event('resize')); 
+    render();
+</script>
+</body>
+</html>
